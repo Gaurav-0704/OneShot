@@ -5,7 +5,6 @@ Single SPA at "/", REST + SSE under "/api/*".
 """
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import socket
@@ -16,6 +15,9 @@ from flask import (
     request, session, url_for,
 )
 from flask_cors import CORS
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from webapp import security
 
 from webapp.pipeline_runner import PipelineRunner
 from webapp.routes.api import bp as api_bp
@@ -81,6 +83,8 @@ _PUBLIC_PATHS = {"/login", "/logout", "/healthz", "/ping"}
 
 def _install_auth(app: Flask, password: str) -> None:
     """Gate every route behind a shared password when APP_PASSWORD is set."""
+    throttle = security.LoginThrottle()
+    app.config["LOGIN_THROTTLE"] = throttle
 
     @app.before_request
     def _require_login():
@@ -102,20 +106,50 @@ def _install_auth(app: Flask, password: str) -> None:
             return redirect("/")
         error = ""
         if request.method == "POST":
-            if (request.form.get("password") or "") == password:
+            client = request.remote_addr or "unknown"
+            if throttle.is_blocked(client):
+                return render_template_string(
+                    _LOGIN_PAGE, error="Too many attempts. Try again in 15 minutes."), 429
+            if security.passwords_match(request.form.get("password") or "", password):
+                throttle.reset(client)
+                session.clear()
                 session["authed"] = True
                 session.permanent = True
                 return redirect("/")
+            throttle.record_failure(client)
             error = "Incorrect password."
         return render_template_string(_LOGIN_PAGE, error=error)
 
-    @app.route("/logout")
+    @app.route("/logout", methods=["POST", "GET"])
     def logout():
         session.clear()
         return redirect("/login" if password else "/")
 
 
-def create_app(root: Path) -> Flask:
+def _install_csrf_guard(app: Flask, allowed_origin: str) -> None:
+    """Reject state-changing requests whose Origin is another site."""
+
+    @app.before_request
+    def _check_origin():
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return
+        if not security.origin_allowed(request.headers.get("Origin"), request.host_url, allowed_origin):
+            return jsonify({"error": "forbidden", "message": "Cross-origin request refused"}), 403
+
+
+def create_app(root: Path, *, production: bool | None = None) -> Flask:
+    """Build the Flask app.
+
+    ``production`` defaults to :func:`webapp.security.is_production`. In
+    production the app refuses to start without APP_PASSWORD and SECRET_KEY.
+    """
+    if production is None:
+        production = security.is_production()
+    app_password = os.environ.get("APP_PASSWORD", "").strip()
+    secret_key = os.environ.get("SECRET_KEY", "").strip()
+    if production:
+        security.check_production_config(app_password, secret_key)
+
     # Ensure output directories exist on a fresh deployment
     for d in ["outputs", "outputs/logs", "outputs/tailored", "config"]:
         (root / d).mkdir(parents=True, exist_ok=True)
@@ -134,15 +168,22 @@ def create_app(root: Path) -> Flask:
     if allowed_origin:
         CORS(app, origins=[allowed_origin], supports_credentials=True)
 
-    # Optional password gate. When APP_PASSWORD is set, every page/API requires
-    # login; when unset (local dev) the app stays open. Session key is derived
-    # from the password so logins survive restarts without extra config.
-    app_password = os.environ.get("APP_PASSWORD", "").strip()
-    app.secret_key = (
-        os.environ.get("SECRET_KEY", "").strip()
-        or (hashlib.sha256(("oneshot:" + app_password).encode()).hexdigest() if app_password else os.urandom(24).hex())
+    # Password gate: required in production (checked above), optional locally.
+    # Locally without SECRET_KEY the session key is random per process.
+    app.secret_key = secret_key or os.urandom(32).hex()
+    app.config.update(
+        PRODUCTION=production,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=production,
+        MAX_CONTENT_LENGTH=20 * 1024 * 1024,   # résumé uploads; refuse giant bodies
     )
+    if production:
+        # Railway terminates TLS in front of us; trust exactly one proxy hop so
+        # request.remote_addr (login throttling) is the real client.
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)  # type: ignore[method-assign]
     _install_auth(app, app_password)
+    _install_csrf_guard(app, allowed_origin)
 
     app.config["ROOT"] = root
     runner = PipelineRunner(root)
@@ -169,7 +210,7 @@ def create_app(root: Path) -> Flask:
             return render_template("index.html")
         except Exception as e:
             logging.getLogger(__name__).exception("index render failed")
-            return "<pre>OneShot error: " + str(e) + "</pre>", 500
+            return "<pre>OneShot error: the page failed to render. See server logs.</pre>", 500
 
     @app.route("/healthz")
     def healthz():
@@ -215,4 +256,6 @@ def run_server(
 
     print("\n    OneShot UI  ->  " + url + "\n")
 
-    app.run(host=host, port=port, debug=True, threaded=True, use_reloader=False)
+    # The Werkzeug debugger allows code execution; only enable it on loopback.
+    debug = host in ("127.0.0.1", "localhost", "::1")
+    app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=False)

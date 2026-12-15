@@ -500,7 +500,7 @@ async function saveSettings() {
     toast("Settings saved", "ok");
     loadEnv();
   } else {
-    toast("Save failed", "err");
+    toast("Save failed" + (res.error ? ": " + res.error : ""), "err");
   }
 }
 
@@ -516,7 +516,7 @@ async function clearKey(name) {
     toast(`${name} removed`, "ok");
     loadEnv();
   } else {
-    toast(`Remove failed`, "err");
+    toast(`Remove failed${res.error ? ": " + res.error : ""}`, "err");
   }
 }
 
@@ -1818,7 +1818,7 @@ async function loadShowcaseStatus() {
     const orig = btn.textContent;
     btn.textContent = "Clearing…";
     try {
-      const r = await api.post("/api/reset-demo", {});
+      const r = await api.post("/api/reset-demo", { confirm: "RESET" });
       if (r.ok) {
         try { localStorage.removeItem("oneshot_counts"); } catch (_) {}
         toast(`✓ Cleared — ${(r.cleared || []).length} item(s) reset. Fresh start ready.`, "ok");
