@@ -40,9 +40,11 @@ def list_tailored():
 @bp.route("/tailored/<slug>/<path:filename>", methods=["GET"])
 def serve_tailored(slug: str, filename: str):
     root: Path = current_app.config["ROOT"]
-    base = (root / "outputs" / "tailored" / slug).resolve()
-    # Path traversal guard
-    if not str(base).startswith(str((root / "outputs" / "tailored").resolve())):
+    tailored_root = (root / "outputs" / "tailored").resolve()
+    base = (tailored_root / slug).resolve()
+    # Path traversal guard (is_relative_to, not a string prefix: "tailored_x"
+    # would pass a startswith check).
+    if base == tailored_root or not base.is_relative_to(tailored_root):
         abort(403)
     if not base.is_dir():
         abort(404)
@@ -57,6 +59,10 @@ def open_folder():
     Only paths under outputs/tailored/ are allowed (path traversal guard).
     Returns: {"ok": true} or {"ok": false, "error": "..."}.
     """
+    # A server has no desktop to open, and spawning processes from a web
+    # request is not something a deployment should allow.
+    if current_app.config.get("PRODUCTION"):
+        return jsonify({"ok": False, "error": "not available on a deployed server"}), 404
     body = request.get_json(silent=True) or {}
     raw_path = (body.get("path") or "").strip()
     if not raw_path:
@@ -71,7 +77,7 @@ def open_folder():
         return jsonify({"ok": False, "error": "invalid path"}), 400
 
     # Security: only allow paths inside outputs/tailored/
-    if not str(target).startswith(str(tailored_root)):
+    if not target.is_relative_to(tailored_root):
         return jsonify({"ok": False, "error": "path not allowed"}), 403
 
     if not target.exists():

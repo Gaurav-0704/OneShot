@@ -1,88 +1,63 @@
-# Codebase notes - where each piece came from
+# Codebase notes: what each module does and where it came from
 
-OneShot is a stitched-together pipeline. This file maps every module back to its
-source repo so you can trace logic when something needs fixing.
+OneShot combines its own pipeline code with a few pieces from open-source
+projects. This file maps every module to its origin so you can trace logic
+when something needs fixing. Updated 2026-12 to match the code; the earlier
+version described a browser auto-apply layer (`appliers/`, `browser/`) that
+was removed when OneShot became review-and-submit-yourself only.
 
-## Source repos (siblings in `D:\AI Jobs Applier\`)
+## Third-party code in the repo
 
-| Sibling folder | Original repo | Used for |
+| Upstream | What we use | How |
 |---|---|---|
-| `JobSpy/` | [cullenwatson/JobSpy](https://github.com/cullenwatson/JobSpy) | `core/scraper.py` (imports the published `python-jobspy` pip package - we don't fork the source) |
-| `resume-tailor/` | [rotsl/resume-tailor](https://github.com/rotsl/resume-tailor) | `core/parser.py` (PDF/DOCX → text, copied), `core/pdf_generator.py` (ReportLab PDF render, copied), `core/tailor.py` (prompt structure ported), `config/resume_instructions.md` (formatting rules, copied) |
-| `AutoApplyLinkedIn/` | [GodsScion/Auto_job_applier_linkedIn](https://github.com/GodsScion/Auto_job_applier_linkedIn) | `appliers/linkedin.py` (Easy Apply state machine, ported & restructured), `browser/chrome.py` (undetected-chromedriver setup, simplified), `browser/selenium_utils.py` (clickers/finders/helpers, trimmed) |
-| `AutoApplyMultiATS/` | [simonfong6/auto-apply](https://github.com/simonfong6/auto-apply) | `appliers/greenhouse.py` (Greenhouse field IDs reference) |
-| `AIHawk/` | [feder-cr/Jobs_Applier_AI_Agent_AIHawk](https://github.com/feder-cr/Jobs_Applier_AI_Agent_AIHawk) | Not directly used - kept as reference for HTML/CSS resume templates if we ever swap renderers |
+| [cullenwatson/JobSpy](https://github.com/cullenwatson/JobSpy) | `core/_vendor/jobspy/` (about 4,000 lines) | **Vendored** source. `core/scraper.py` puts `_vendor/` on `sys.path` and calls `scrape_jobs`. Not modified on purpose; upgrade by re-copying. |
+| [rotsl/resume-tailor](https://github.com/rotsl/resume-tailor) | `core/parser.py`, `core/pdf_generator.py`, `config/resume_instructions.md` | **Copied**, with later fixes (fonts, resume/cover-letter layout). |
+| rotsl/resume-tailor | `core/tailor.py`, the "ABSOLUTE RULES" anti-hallucination block in `llm/prompts.py` | **Ported**: structure kept, routed through `llm/client.py`. |
+| [GodsScion/Auto_job_applier_linkedIn](https://github.com/GodsScion/Auto_job_applier_linkedIn) | `core/tracker.py` | **Reimplemented** from its submitted/failed-job CSV tracking. |
 
-## Module → source mapping
+Everything else is original to this repo.
 
-### `core/scraper.py`
-- **From scratch** wrapper around `from jobspy import scrape_jobs`. Maps our `preferences.yaml` to JobSpy's call signature.
-- Returns normalized list of dicts via `df_to_job_dicts()`.
+## Pipeline (`agents/`)
 
-### `core/filter.py`
-- **From scratch.** Two-stage filtering:
-  1. `apply_rule_filters()` - cheap blacklist/whitelist (own logic).
-  2. `score_and_filter()` - Claude scores 1-10, keep above threshold (own logic).
-- Inspired conceptually by lookr-fyi's "semantic filtering" approach (their repo turned out to be marketing for a paid app, no usable code).
+| Module | Role |
+|---|---|
+| `orchestrator.py` | Runs a full pass: profile → discovery → parallel tailoring → packaging → learning. Guarantees exactly N saved applications when N are requested. |
+| `profile.py` | Builds the `UserProfile` from `config/` YAML and the master résumé; LLM extraction of contact details, links and location from the résumé. |
+| `discovery.py` | Scrapes boards via JobSpy, applies the geo filter, freshness window (auto-widening) and the seen-jobs store, then LLM fit scoring. |
+| `tailor.py` | Per job: optional company brief, combined résumé + cover letter + ATS-style self-audit in one call, then the rewrite loop keeping the best score. |
+| `humanizer.py` | Deterministic clean-up plus optional LLM polish of generated text (`core/text_clean.py`). |
+| `packager.py` | Writes PDFs and the pending-review record; pre-bakes Copilot answers. |
+| `copilot.py` | Agent wrapper around `core/copilot.py`. |
+| `learner.py`, `history.py` | Post-run keyword-gap analysis; archives each run's pending list under `outputs/history/`. |
 
-### `core/parser.py` & `core/pdf_generator.py`
-- **Copied verbatim** from `resume-tailor/src/`.
-- `parser.py` uses pdfplumber + python-docx.
-- `pdf_generator.py` uses ReportLab; ATS-friendly section detection.
+## Core (`core/`)
 
-### `core/tailor.py`
-- **Ported** from `resume-tailor/src/tailor.py`.
-- Structure preserved (instruction loading, system + user prompt builders).
-- Now routed through our unified `llm/client.py` so any provider works.
+| Module | Role |
+|---|---|
+| `filter.py` | Rule filters, batched LLM fit scoring, and the staged JSON-repair used everywhere LLM JSON is parsed (`benchmark.py --mode repair`). |
+| `seen_store.py` | SQLite cross-run memory; matches reposts by content hash and a location-insensitive key. |
+| `copilot.py` | Screening-question classifier, composite confidence score, and the years-of-experience fabrication guardrail. |
+| `qa_memory.py` | Stores approved answers in SQLite and reuses them on similar questions (OpenAI embeddings if a key is set, word-overlap otherwise). |
+| `text_clean.py` | Strips markdown, filler phrases, placeholders and excess em-dashes. |
+| `showcase.py` | Optional portfolio PDF built from your public GitHub repos and profile. |
+| `usage.py`, `cache.py` | API call/cost counter; JSON disk cache for company briefs, research and GitHub enrichment. |
+| `scraper.py` | Thin wrapper over the vendored JobSpy. |
 
-### `core/tracker.py`
-- **Reimplemented** from `AutoApplyLinkedIn/runAiBot.py::submitted_jobs()` and `failed_job()`.
-- Cleaner column schema; pandas-friendly; exposes `daily_count()` for rate limiting.
+## LLM layer (`llm/`)
 
-### `llm/client.py`
-- **From scratch.** Three-provider abstraction (Claude / OpenAI / Gemini).
-- Replaces resume-tailor's two-provider (Claude/Gemini) and AutoApplyLinkedIn's three-provider (OpenAI/DeepSeek/Gemini) systems.
+- `client.py`: single-provider client (Claude, OpenAI or Gemini chosen by `LLM_PROVIDER`). No cross-provider fallback by design.
+- `prompts.py`: all system and user prompts.
 
-### `llm/prompts.py`
-- **From scratch**, but anti-hallucination rules borrowed verbatim from `resume-tailor/src/tailor.py` (the "ABSOLUTE RULES" block).
-- Question-answering prompt inspired by `AutoApplyLinkedIn/modules/ai/prompts.py`.
+## Web app (`webapp/`)
 
-### `browser/chrome.py`
-- **Adapted** from `AutoApplyLinkedIn/modules/open_chrome.py`.
-- Simplified: no globals, returns a driver instance.
+- `app.py`: Flask factory, password gate, CSRF origin check, session cookie settings.
+- `security.py`: production detection, startup config check, login throttle, `/api/env` key allowlist.
+- `routes/`: REST + SSE endpoints (`api.py` settings/profile/applications, `pipeline.py` runs, `copilot.py`, `files.py`, `history.py`).
+- `pipeline_runner.py`, `background.py`: run the pipeline and periodic discovery in background threads (single gunicorn worker by design; state is in-process).
+- `wsgi.py` (repo root): production entry point; refuses to start without `APP_PASSWORD` and `SECRET_KEY`.
 
-### `browser/selenium_utils.py`
-- **Trimmed port** of `AutoApplyLinkedIn/modules/clickers_and_finders.py` and `modules/helpers.py`.
-- Kept: `try_xp`, `find_by_class`, `safe_click`, `set_text`, `scroll_to`, `human_delay`.
-- Dropped: LinkedIn-specific helpers (those moved to `appliers/linkedin.py`).
+## Known gaps
 
-### `appliers/base.py`
-- **From scratch.** Abstract interface: `apply(job, resume_pdf, cover_letter_pdf) → ApplyResult`.
-
-### `appliers/linkedin.py`
-- **Ported** from `AutoApplyLinkedIn/runAiBot.py`.
-- Original: 1,305-line monolith with global state.
-- Now: single class, ~300 lines, takes one job at a time.
-- Easy Apply state machine preserved. Question-answering logic refactored to use our config + LLM fallback.
-
-### `appliers/greenhouse.py`
-- **Hybrid:** field IDs from `simonfong6/auto-apply/auto_apply/greenhouse.py`, custom-question logic mirrored from our LinkedIn applier.
-
-### `appliers/indeed.py`
-- **Stub.** Falls back to `ManualApplier` until we hand-write the Indeed selectors.
-
-### `appliers/manual.py`
-- **From scratch.** Opens job URL, waits for user to apply manually. Catch-all for ATSs we don't automate (Workday, Lever, Ashby, Wellfound, custom career pages).
-
-### `run.py`
-- **From scratch.** Orchestrator. Wires all modules.
-
-## What we explicitly did NOT pull in
-
-Researched but rejected - see chat history for reasoning:
-
-- **Skyvern** - purpose-built browser-agent, very impressive, but adds a heavy dependency for marginal current benefit. Worth revisiting if we hit too many ATSs to maintain selectors for.
-- **browser-use** - same logic. We can pip-install it later for ATS variants we don't want to write Selenium for.
-- **lookr-fyi** - repo turned out to be marketing for a paid Mac app.
-- **claude-code-job-tailor** - TypeScript/React, doesn't fit our Python stack.
-- **career-ops** - Node.js Claude Code app, same problem.
+- `extension/` (Chrome extension) is incomplete: `manifest.json` references a `popup.html` that does not exist, and the content script calls the local server cross-origin, which the server does not allow. Treat it as a stub.
+- The vendored JobSpy and copied resume-tailor files do not carry their upstream license files yet.
+- Agents and most routes are only covered indirectly; tests focus on filtering, the seen-jobs store, the LLM client, Copilot helpers and web security.

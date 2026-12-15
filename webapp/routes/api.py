@@ -13,6 +13,8 @@ from typing import Any
 import yaml
 from flask import Blueprint, current_app, jsonify, request
 
+from webapp import security
+
 bp = Blueprint("api", __name__)
 
 
@@ -163,6 +165,14 @@ _BLANK_PERSONAL = {
 
 @bp.route("/reset-demo", methods=["POST"])
 def reset_demo():
+    # On a deployed server this wipes data for every logged-in user, so it is
+    # off unless the owner explicitly enables it with ALLOW_DEMO_RESET=1.
+    if current_app.config.get("PRODUCTION") and not security.flag("ALLOW_DEMO_RESET"):
+        return jsonify({"ok": False, "error": "Reset is disabled on this deployment "
+                        "(set ALLOW_DEMO_RESET=1 to enable)."}), 403
+    body = request.get_json(silent=True) or {}
+    if body.get("confirm") != "RESET":
+        return jsonify({"ok": False, "error": 'confirmation required: {"confirm": "RESET"}'}), 400
     root = _root()
     cleared: list[str] = []
 
@@ -547,6 +557,17 @@ def health_usage_reset():
 
 
 
+def _check_env_keys(keys: list) -> str | None:
+    """Return an error message if any key may not be changed from the UI."""
+    bad = [str(k) for k in keys if k not in security.ENV_WRITABLE_KEYS]
+    if bad:
+        return "not a settable key: " + ", ".join(sorted(bad))
+    if current_app.config.get("PRODUCTION") and any(k in security.API_KEY_NAMES for k in keys):
+        return ("API keys are managed in the deployment's environment variables "
+                "and cannot be changed from the UI on this deployment.")
+    return None
+
+
 @bp.route("/env", methods=["PUT"])
 def set_env():
     """Persist key/value pairs to .env on disk and into the live process env.
@@ -555,6 +576,12 @@ def set_env():
     pairs = body.get("set") or {}
     if not isinstance(pairs, dict):
         return jsonify({"ok": False, "error": "set must be a dict"}), 400
+    err = _check_env_keys(list(pairs.keys()))
+    if err:
+        return jsonify({"ok": False, "error": err}), 403 if "deployment" in err else 400
+    for v in pairs.values():
+        if not security.validate_env_value(str(v)):
+            return jsonify({"ok": False, "error": "values may not contain line breaks"}), 400
     env_path = _root() / ".env"
     lines: list[str] = []
     if env_path.exists():
@@ -590,6 +617,9 @@ def unset_env():
         keys = [keys]
     if not isinstance(keys, list) or not keys:
         return jsonify({"ok": False, "error": "unset must be a non-empty list"}), 400
+    err = _check_env_keys(keys)
+    if err:
+        return jsonify({"ok": False, "error": err}), 403 if "deployment" in err else 400
     env_path = _root() / ".env"
     lines: list[str] = []
     if env_path.exists():

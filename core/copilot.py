@@ -49,6 +49,12 @@ def classify_question(text: str) -> str:
 
     # Heuristic fast-path (no LLM needed for obvious patterns)
     lower = text.lower().strip()
+    # Numeric first: "How many years ... do you have?" also contains "do you ".
+    # Word-boundary match so "rate" doesn't fire on "accurate"/"generate".
+    if re.search(r"how many (years|months)|how much|\bsalary\b|\brate\b", lower):
+        _classify_cache[key] = "numeric"
+        return "numeric"
+
     if any(p in lower for p in (
         "are you ", "do you ", "have you ", "will you ", "can you ", "is your ",
         "authorized", "sponsor", "relocate", "clearance", "background check",
@@ -58,10 +64,6 @@ def classify_question(text: str) -> str:
         if len(text.split()) < 20:
             _classify_cache[key] = "yes_no"
             return "yes_no"
-
-    if any(p in lower for p in ("how many years", "how many months", "how much", "salary", "rate")):
-        _classify_cache[key] = "numeric"
-        return "numeric"
 
     # LLM classification for ambiguous cases
     try:
@@ -109,10 +111,12 @@ def _guardrail(answer: str, profile_text: str) -> bool:
     that are NOT present in the candidate's profile text.
     E.g. "I have 7 years of Python" when the resume only says "5 years".
     """
-    year_claims = re.findall(r"(\d+)\s+year", answer.lower())
+    year_claims = re.findall(r"\b(\d+)\+?\s*years?\b", answer.lower())
     profile_lower = profile_text.lower()
     for yr in year_claims:
-        if yr not in profile_lower:
+        # Match the number as its own token next to "year(s)", so "5 years" is
+        # not satisfied by "15 years" or by a date like "2015".
+        if not re.search(rf"(?<!\d){yr}\+?\s*years?\b", profile_lower):
             log.debug(f"copilot guardrail: answer claims '{yr} year' but not found in profile")
             return True
     return False

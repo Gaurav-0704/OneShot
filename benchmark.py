@@ -21,7 +21,9 @@ Usage:
     python benchmark.py --mode scoring    # fit scoring only
     python benchmark.py --mode rewrite    # ATS rewrite only
     python benchmark.py --mode repair     # JSON repair only (no API key needed)
-    python benchmark.py --simulate        # skip real LLM calls; use random scores
+    python benchmark.py --simulate        # skip real LLM calls; FAKE illustrative
+                                          # numbers for checking the report layout.
+                                          # Never quote --simulate output as a result.
     python benchmark.py --provider gemini # force a specific provider
     python benchmark.py --out results.json
 """
@@ -838,6 +840,9 @@ def main() -> None:
     print("\n" + "=" * 62)
     print("  Summary")
     print("=" * 62)
+    if args.simulate:
+        print("  !! SIMULATED RUN: scoring and ATS numbers below are generated or")
+        print("  !! hard-coded placeholders, NOT measurements. Do not publish them.")
     for r in results:
         s = r.get("section", "?")
         if s == "scoring" and "llm_f1" in r:
@@ -864,10 +869,13 @@ def main() -> None:
     payload = {
         "run_at": datetime.now().isoformat(),
         "simulated": args.simulate,
+        "note": ("SIMULATED: scoring/rewrite numbers are placeholders, not measurements"
+                 if args.simulate else "live run"),
         "results": results,
     }
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"\n  Full results -> {out_path.relative_to(ROOT)}")
+    shown = out_path.relative_to(ROOT) if out_path.resolve().is_relative_to(ROOT) else out_path
+    print(f"\n  Full results -> {shown}")
     print()
 
 
