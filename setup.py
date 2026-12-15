@@ -213,16 +213,6 @@ def wizard():
     else:
         warn("Skipping API key - add one in the UI Settings tab before running the pipeline.")
 
-    # --- LinkedIn (optional) ---
-    print()
-    if not env_get("LINKEDIN_USERNAME"):
-        print(f"  {C.BOLD}Optional: save your LinkedIn login{C.X} (skip with Enter)")
-        print(f"  {C.D}Otherwise you'll log in manually each session.{C.X}")
-        u = ask("LinkedIn email (or Enter to skip)")
-        if u:
-            env_set("LINKEDIN_USERNAME", u)
-            p = ask_secret("LinkedIn password")
-            if p: env_set("LINKEDIN_PASSWORD", p); ok("LinkedIn login saved")
 
 
 def make_resume_placeholder():
