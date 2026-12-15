@@ -106,7 +106,7 @@ python run.py status               today / lifetime counts
 
 ## Deploying
 
-The deployed entry point (`wsgi.py` under gunicorn, or any Railway environment) **refuses to start** unless these are set, because the server holds your API key and résumé:
+The deployed entry point (`wsgi.py` under gunicorn, or any Railway or Vercel environment) **refuses to start** unless these are set, because the server holds your API key and résumé:
 
 | Variable | Required | Purpose |
 |---|---|---|

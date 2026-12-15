@@ -49,14 +49,16 @@ def is_production() -> bool:
     """True when running as a deployed server rather than on a laptop.
 
     ONESHOT_ENV=production forces it on; ONESHOT_ENV=local forces it off.
-    Otherwise any Railway environment counts as production.
+    Otherwise any Railway or Vercel environment counts as production.
     """
     mode = os.environ.get("ONESHOT_ENV", "").strip().lower()
     if mode == "production":
         return True
     if mode == "local":
         return False
-    return bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("RAILWAY_ENVIRONMENT_NAME"))
+    return any(os.environ.get(v) for v in (
+        "RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "VERCEL",
+    ))
 
 
 def flag(name: str) -> bool:

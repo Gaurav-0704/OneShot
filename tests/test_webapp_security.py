@@ -16,7 +16,7 @@ SECRET = "s" * 64
 
 _ENV_VARS = (
     "APP_PASSWORD", "SECRET_KEY", "ONESHOT_ENV", "RAILWAY_ENVIRONMENT",
-    "RAILWAY_ENVIRONMENT_NAME", "ALLOW_DEMO_RESET", "ALLOWED_ORIGIN",
+    "RAILWAY_ENVIRONMENT_NAME", "VERCEL", "ALLOW_DEMO_RESET", "ALLOWED_ORIGIN",
     "LLM_PROVIDER", "LLM_MODEL", "ANTHROPIC_API_KEY",
 )
 
@@ -67,6 +67,11 @@ def test_railway_environment_counts_as_production(monkeypatch):
     assert security.is_production() is True
     monkeypatch.setenv("ONESHOT_ENV", "local")
     assert security.is_production() is False
+
+
+def test_vercel_counts_as_production(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    assert security.is_production() is True
 
 
 def test_local_mode_stays_open_without_password(root):
